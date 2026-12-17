@@ -1,0 +1,108 @@
+name: devices
+
+# Each job boots one Android emulator on a KVM runner and publishes its adb port as
+# port 16000+slot on a relay host through a reverse SSH forward. The job keeps the
+# emulator and the forward alive until `minutes` pass, then exits. A supervisor
+# outside GitHub keeps the pool full.
+#
+# Secrets: LINK_HOST (user@host of the relay), LINK_BIND (address the relay listens
+# on), LINK_KEY (SSH key allowed only to forward those ports), LINK_KNOWN_HOSTS,
+# ADB_KEYS (adb public keys allowed to connect, one per line).
+
+on:
+  workflow_dispatch:
+    inputs:
+      slots:
+        description: JSON list of slot numbers (1-40), one emulator each
+        default: '[1]'
+      minutes:
+        description: How long each emulator lives (max 345)
+        default: "340"
+      api:
+        description: Android API level
+        default: "36"
+      target:
+        description: System image tag
+        default: google_apis
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    name: slot ${{ matrix.slot }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      matrix:
+        slot: ${{ fromJSON(inputs.slots) }}
+    env:
+      API: ${{ inputs.api }}
+      TARGET: ${{ inputs.target }}
+      IMAGE: system-images;android-${{ inputs.api }};${{ inputs.target }};x86_64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - name: Restore system image
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /usr/local/lib/android/sdk/system-images/android-${{ inputs.api }}/${{ inputs.target }}/x86_64
+          key: sysimg-${{ inputs.api }}-${{ inputs.target }}-v1
+
+      - name: Install SDK parts
+        run: |
+          sdk=/usr/local/lib/android/sdk
+          echo "$sdk/emulator:$sdk/platform-tools:$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          pkgs=(emulator platform-tools)
+          [ -f "$sdk/system-images/android-$API/$TARGET/x86_64/system.img" ] || pkgs+=("$IMAGE")
+          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "${pkgs[@]}" > /tmp/sdk.log
+          tail -2 /tmp/sdk.log
+          sudo apt-get install -y -qq socat > /dev/null
+
+      - name: Save system image
+        if: steps.cache.outputs.cache-hit != 'true' && strategy.job-index == 0
+        uses: actions/cache/save@v4
+        with:
+          path: /usr/local/lib/android/sdk/system-images/android-${{ inputs.api }}/${{ inputs.target }}/x86_64
+          key: sysimg-${{ inputs.api }}-${{ inputs.target }}-v1
+
+      - name: Boot emulator
+        run: |
+          echo no | avdmanager create avd -n dev -k "$IMAGE" -d pixel_6 --force > /dev/null
+          printf 'hw.ramSize=4096\nhw.cpu.ncore=3\ndisk.dataPartition.size=8G\nhw.keyboard=yes\n' >> ~/.android/avd/dev.avd/config.ini
+          bash .github/scripts/keep-alive.sh boot
+
+      - name: Allow adb keys
+        env:
+          ADB_KEYS: ${{ secrets.ADB_KEYS }}
+        run: |
+          printf '%s\n' "$ADB_KEYS" > /tmp/adb_keys
+          bash .github/scripts/keep-alive.sh keys
+
+      - name: Publish adb port
+        env:
+          LINK_KEY: ${{ secrets.LINK_KEY }}
+          LINK_KNOWN_HOSTS: ${{ secrets.LINK_KNOWN_HOSTS }}
+          LINK_HOST: ${{ secrets.LINK_HOST }}
+          LINK_BIND: ${{ secrets.LINK_BIND }}
+          SLOT: ${{ matrix.slot }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$LINK_KEY" > ~/.ssh/link && chmod 600 ~/.ssh/link
+          printf '%s\n' "$LINK_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'LINK_HOST=%s\nLINK_BIND=%s\nSLOT=%s\n' "$LINK_HOST" "$LINK_BIND" "$SLOT" > /tmp/link.env
+          bash .github/scripts/keep-alive.sh link
+
+      - name: Keep alive
+        env:
+          MINUTES: ${{ inputs.minutes }}
+        run: bash .github/scripts/keep-alive.sh watch
