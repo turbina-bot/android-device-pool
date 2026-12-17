@@ -66,9 +66,11 @@ jobs:
           echo "$sdk/emulator:$sdk/platform-tools:$sdk/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
           pkgs=(emulator platform-tools)
           [ -f "$sdk/system-images/android-$API/$TARGET/x86_64/system.img" ] || pkgs+=("$IMAGE")
-          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "${pkgs[@]}" > /tmp/sdk.log
-          tail -2 /tmp/sdk.log
-          sudo apt-get install -y -qq socat > /dev/null
+          for try in 1 2 3; do
+            yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install "${pkgs[@]}" > /tmp/sdk.log 2>&1 && break
+            tail -3 /tmp/sdk.log; sleep 10
+          done
+          [ -x "$sdk/emulator/emulator" ] && [ -f "$sdk/system-images/android-$API/$TARGET/x86_64/system.img" ]
 
       - name: Save system image
         if: steps.cache.outputs.cache-hit != 'true' && strategy.job-index == 0
