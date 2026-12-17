@@ -1,4 +1,5 @@
 name: devices
+run-name: slot ${{ inputs.slots }}
 
 # Each job boots one Android emulator on a KVM runner and publishes its adb port as
 # port 16000+slot on a relay host through a reverse SSH forward. The job keeps the
@@ -38,6 +39,7 @@ jobs:
       matrix:
         slot: ${{ fromJSON(inputs.slots) }}
     env:
+      ANDROID_AVD_HOME: /home/runner/.android/avd
       API: ${{ inputs.api }}
       TARGET: ${{ inputs.target }}
       IMAGE: system-images;android-${{ inputs.api }};${{ inputs.target }};x86_64
@@ -77,8 +79,9 @@ jobs:
 
       - name: Boot emulator
         run: |
+          mkdir -p "$ANDROID_AVD_HOME"
           echo no | avdmanager create avd -n dev -k "$IMAGE" -d pixel_6 --force > /dev/null
-          printf 'hw.ramSize=4096\nhw.cpu.ncore=3\ndisk.dataPartition.size=8G\nhw.keyboard=yes\n' >> ~/.android/avd/dev.avd/config.ini
+          printf 'hw.ramSize=4096\nhw.cpu.ncore=3\ndisk.dataPartition.size=8G\nhw.keyboard=yes\n' >> "$ANDROID_AVD_HOME/dev.avd/config.ini"
           bash .github/scripts/keep-alive.sh boot
 
       - name: Allow adb keys
